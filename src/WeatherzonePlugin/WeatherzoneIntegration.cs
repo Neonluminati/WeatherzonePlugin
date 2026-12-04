@@ -34,7 +34,9 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	private string? _widgetTypeId;
 	private readonly UiState<int> _radarZoom = new(1);
 	private readonly UiState<int> _radarFrame = new(0);
-	private readonly UiResource[]?[] _radarLoops = new UiResource[3][];
+	private readonly UiState<bool> _showLightning = new(true);
+	private readonly UiState<int> _radarRevision = new(0);
+	private readonly RadarLoop[] _radarLoops = [new(), new(), new()];
 	private UiResource? _radar;
 	private string? _radarStamp;
 	private IUiEventOrigin? _pressOrigin;
@@ -90,9 +92,9 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		await LoadLocationAsync(cancellationToken);
 		_reading.Value = null;
 		_radarStamp = null;
-		_radarLoops[0] = null;
-		_radarLoops[1] = null;
-		_radarLoops[2] = null;
+		_radarLoops[0] = new RadarLoop();
+		_radarLoops[1] = new RadarLoop();
+		_radarLoops[2] = new RadarLoop();
 		_catalogNotifier.CatalogChanged(CapabilityKinds.Weather, reason: "location changed");
 		await RefreshAsync(cancellationToken, includeRadar: true);
 		return true;
@@ -342,7 +344,8 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 						MainSize = 0.1,
 						Children =
 						[
-							RadarZoomButton("wider", "Zoom out", () => ChangeZoom(-1)),
+							RadarZoomButton("lightning", LightningLabel, ToggleLightning, 0.28),
+							RadarZoomButton("wider", () => "Zoom out", () => ChangeZoom(-1), 0.24),
 							new UiTextRun
 							{
 								Key = "zoom-level",
@@ -350,9 +353,9 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 								Size = UiSize.FromBasis(0.04),
 								Align = "center",
 								Weight = UiComponentTextWeights.Bold,
-								MainSize = 0.22
+								MainSize = 0.2
 							},
-							RadarZoomButton("closer", "Zoom in", () => ChangeZoom(1))
+							RadarZoomButton("closer", () => "Zoom in", () => ChangeZoom(1), 0.24)
 						]
 					}
 				]
@@ -360,11 +363,11 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		]
 	};
 
-	private UiButton RadarZoomButton(string key, string label, Action press) => new()
+	private UiButton RadarZoomButton(string key, Func<string> label, Action press, double mainSize) => new()
 	{
 		Key = key,
 		Fill = true,
-		MainSize = 0.39,
+		MainSize = mainSize,
 		Justify = UiComponentJustify.Center,
 		Align = "center",
 		Padding = UiSize.FromBasis(0.025, 0.12),
@@ -374,13 +377,17 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 			new UiTextRun
 			{
 				Key = $"{key}-label",
-				Text = label,
+				Text = UiText.From(label),
 				Size = UiSize.FromBasis(0.055, 0.55),
 				Weight = UiComponentTextWeights.Bold,
 				Align = "center"
 			}
 		]
 	};
+
+	private string LightningLabel() => _showLightning.Value ? "Lightning on" : "Lightning off";
+
+	private void ToggleLightning() => _showLightning.Value = !_showLightning.Value;
 
 	private string RadarZoomLabel() => _radarZoom.Value switch
 	{
@@ -412,7 +419,10 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 
 	private UiResource CurrentRadarFrame()
 	{
-		var frames = _radarLoops[Math.Clamp(_radarZoom.Value, 0, 2)] ?? _radarLoops[1];
+		_ = _radarRevision.Value;
+		var loop = _radarLoops[Math.Clamp(_radarZoom.Value, 0, 2)];
+		var frames = _showLightning.Value ? loop.WithLightning : loop.RadarOnly;
+		frames ??= _radarLoops[1].WithLightning;
 		if (frames is not { Length: > 0 })
 		{
 			return _radar!;
@@ -443,7 +453,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		{
 			var frames = await _client.RadarFramesAsync(latitude, longitude, zoom + 7, _stop.Token);
 			_radarLoops[zoom] = await RegisterFramesAsync(frames, zoom, _stop.Token);
-			_radarFrame.Value = 0;
+			_radarRevision.Value++;
 		}
 		catch (Exception exception)
 		{
@@ -451,13 +461,29 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		}
 	}
 
-	private async Task<UiResource[]> RegisterFramesAsync(IReadOnlyList<byte[]> frames, int zoom, CancellationToken cancellationToken)
+	private async Task<RadarLoop> RegisterFramesAsync(RadarFrameSet frames, int zoom, CancellationToken cancellationToken)
+	{
+		var revision = _radarRevision.Value + 1;
+		return new RadarLoop
+		{
+			WithLightning = await RegisterSetAsync(frames.WithLightning, zoom, revision, lightning: true, cancellationToken),
+			RadarOnly = await RegisterSetAsync(frames.RadarOnly, zoom, revision, lightning: false, cancellationToken)
+		};
+	}
+
+	private async Task<UiResource[]> RegisterSetAsync(
+		IReadOnlyList<byte[]> frames,
+		int zoom,
+		int revision,
+		bool lightning,
+		CancellationToken cancellationToken)
 	{
 		var resources = new UiResource[frames.Count];
+		var kind = lightning ? "lightning" : "radar";
 		for (var index = 0; index < frames.Count; index++)
 		{
 			resources[index] = await _context!.UiResources.RegisterAsync(
-				$"radar-{zoom}-{index}",
+				$"radar-{revision}-{zoom}-{kind}-{index}",
 				frames[index],
 				"image/png",
 				cancellationToken);
@@ -471,7 +497,8 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(700));
 		while (await WaitAsync(timer, cancellationToken))
 		{
-			var frames = _radarLoops[Math.Clamp(_radarZoom.Value, 0, 2)];
+			var loop = _radarLoops[Math.Clamp(_radarZoom.Value, 0, 2)];
+			var frames = _showLightning.Value ? loop.WithLightning : loop.RadarOnly;
 			if (frames is { Length: > 1 })
 			{
 				_radarFrame.Value = (_radarFrame.Value + 1) % frames.Length;
@@ -530,13 +557,17 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				reading = reading with { LocationName = Place.Label };
 			}
 
+			var placeChanged = !string.Equals(LocationName, reading.LocationName, StringComparison.Ordinal);
 			_reading.Value = reading;
 			LocationName = reading.LocationName;
 			_placeName.Value = reading.LocationName;
 			if (_context is not null)
 			{
 				await _context.WeatherProvider.NotifySnapshotsChangedAsync(cancellationToken);
-				_catalogNotifier.CatalogChanged(CapabilityKinds.Weather, reason: "weather updated");
+				if (placeChanged)
+				{
+					_catalogNotifier.CatalogChanged(CapabilityKinds.Weather, reason: "location changed");
+				}
 			}
 
 			_logger.Information("Weatherzone {Location} {Temperature}° via postcode {Postcode}, radar {Radar}.",
@@ -544,13 +575,28 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 
 			if (includeRadar && _context is not null)
 			{
-				var bytes = await _client.RadarFramesAsync(reading.Latitude, reading.Longitude, 8, cancellationToken);
-				var frames = await RegisterFramesAsync(bytes, 1, cancellationToken);
-				_radarLoops[1] = frames;
-				_radarLoops[0] = null;
-				_radarLoops[2] = null;
-				_radarFrame.Value = 0;
-				_radar = frames[0];
+				var zoom = Math.Clamp(_radarZoom.Value, 0, 2);
+				var bytes = await _client.RadarFramesAsync(reading.Latitude, reading.Longitude, zoom + 7, cancellationToken);
+				var frames = await RegisterFramesAsync(bytes, zoom, cancellationToken);
+				_radarLoops[zoom] = frames;
+				if (zoom != 0)
+				{
+					_radarLoops[0] = new RadarLoop();
+				}
+
+				if (zoom != 1)
+				{
+					_radarLoops[1] = new RadarLoop();
+				}
+
+				if (zoom != 2)
+				{
+					_radarLoops[2] = new RadarLoop();
+				}
+
+				var visible = (_showLightning.Value ? frames.WithLightning : frames.RadarOnly) ?? [];
+				_radar = visible.Length > 0 ? visible[0] : _radar;
+				_radarRevision.Value++;
 				_radarStamp = await _client.NewestRadarTimestampAsync(cancellationToken);
 			}
 		}
@@ -573,5 +619,12 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		{
 			return false;
 		}
+	}
+
+	private sealed class RadarLoop
+	{
+		public UiResource[]? WithLightning { get; init; }
+
+		public UiResource[]? RadarOnly { get; init; }
 	}
 }

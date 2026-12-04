@@ -11,7 +11,7 @@ internal sealed class RadarComposer(HttpClient http)
 	private const int TileSize = 512;
 	private const int FrameCount = 6;
 
-	public async Task<IReadOnlyList<byte[]>> BuildAsync(double latitude, double longitude, int radarZoom, CancellationToken cancellationToken)
+	public async Task<RadarFrameSet> BuildAsync(double latitude, double longitude, int radarZoom, CancellationToken cancellationToken)
 	{
 		var timestamps = await LatestTimestampsAsync(cancellationToken);
 		var (originX, originY, pixelX, pixelY) = TileWindow(longitude, latitude, radarZoom);
@@ -20,14 +20,16 @@ internal sealed class RadarComposer(HttpClient http)
 		var borders = await LayerAsync("states", mapZoom, originX, originY, timestamps[0], staticLayer: true, cancellationToken);
 		var labels = await LayerAsync("labels", mapZoom, originX, originY, timestamps[0], staticLayer: true, cancellationToken);
 
-		var frames = new List<byte[]>();
+		var withLightning = new List<byte[]>();
+		var radarOnly = new List<byte[]>();
 		try
 		{
 			foreach (var timestamp in timestamps)
 			{
 				using var radar = await LayerAsync("radar", radarZoom, originX, originY, timestamp, staticLayer: false, cancellationToken);
 				using var lightning = await LayerAsync("lightning", radarZoom, originX, originY, timestamp, staticLayer: false, cancellationToken);
-				frames.Add(Compose(basemap, borders, radar, lightning, labels, pixelX, pixelY));
+				withLightning.Add(Compose(basemap, borders, radar, lightning, labels, pixelX, pixelY));
+				radarOnly.Add(Compose(basemap, borders, radar, lightning: null, labels, pixelX, pixelY));
 			}
 		}
 		finally
@@ -37,7 +39,7 @@ internal sealed class RadarComposer(HttpClient http)
 			labels.Dispose();
 		}
 
-		return frames;
+		return new RadarFrameSet(withLightning, radarOnly);
 	}
 
 	public async Task<string?> NewestTimestampAsync(CancellationToken cancellationToken)
@@ -118,7 +120,7 @@ internal sealed class RadarComposer(HttpClient http)
 		return $"https://gs.weatherzone.com.au/map/v1/wmts/rest/{name}/EPSG:900913_512/EPSG:900913_512:{zoom}/{row}/{column}?format={format}";
 	}
 
-	private static byte[] Compose(Bitmap basemap, Bitmap borders, Bitmap radar, Bitmap lightning, Bitmap labels, int pixelX, int pixelY)
+	private static byte[] Compose(Bitmap basemap, Bitmap borders, Bitmap radar, Bitmap? lightning, Bitmap labels, int pixelX, int pixelY)
 	{
 		const int width = 1280;
 		const int height = 800;
@@ -131,10 +133,16 @@ internal sealed class RadarComposer(HttpClient http)
 		graphics.DrawImage(basemap, destination, source, GraphicsUnit.Pixel);
 		graphics.DrawImage(borders, destination, source, GraphicsUnit.Pixel);
 		graphics.DrawImage(radar, destination, source, GraphicsUnit.Pixel);
-		graphics.DrawImage(lightning, destination, source, GraphicsUnit.Pixel);
+		if (lightning is not null)
+		{
+			graphics.DrawImage(lightning, destination, source, GraphicsUnit.Pixel);
+		}
+
 		graphics.DrawImage(labels, destination, source, GraphicsUnit.Pixel);
 		using var output = new MemoryStream();
 		frame.Save(output, ImageFormat.Png);
 		return output.ToArray();
 	}
 }
+
+internal sealed record RadarFrameSet(IReadOnlyList<byte[]> WithLightning, IReadOnlyList<byte[]> RadarOnly);
