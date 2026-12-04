@@ -336,19 +336,25 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				Gap = UiSize.FromBasis(0.012),
 				Children =
 				[
-					RadarZoomButton("lightning", LightningLabel, ToggleLightning),
+					new UiStack
+					{
+						Key = "lightning-row",
+						Direction = UiComponentDirections.Horizontal,
+						Justify = UiComponentJustify.Center,
+						Children = [RadarZoomButton("lightning", LightningLabel, ToggleLightning, 0.5)]
+					},
 					new UiStack
 					{
 						Key = "zoom-row",
 						Direction = UiComponentDirections.Horizontal,
-						Justify = UiComponentJustify.SpaceBetween,
+						Justify = UiComponentJustify.Center,
 						Align = "center",
 						Gap = UiSize.FromBasis(0.012),
 						Children =
 						[
-							RadarZoomButton("wider", () => "Zoom out", () => ChangeZoom(-1)),
-							RadarZoomButton("level", RadarZoomLabel, () => { }),
-							RadarZoomButton("closer", () => "Zoom in", () => ChangeZoom(1))
+							RadarZoomButton("wider", () => "Zoom out", () => ChangeZoom(-1), 0.153),
+							RadarZoomButton("level", RadarZoomLabel, () => { }, 0.14),
+							RadarZoomButton("closer", () => "Zoom in", () => ChangeZoom(1), 0.153)
 						]
 					}
 				]
@@ -356,11 +362,11 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		]
 	};
 
-	private UiButton RadarZoomButton(string key, Func<string> label, Action press) => new()
+	private UiButton RadarZoomButton(string key, Func<string> label, Action press, double width) => new()
 	{
 		Key = key,
-		Fill = true,
-		MainSize = 0.09,
+		Fill = false,
+		MainSize = width,
 		Justify = UiComponentJustify.Center,
 		Align = "center",
 		Background = "#102033",
