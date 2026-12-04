@@ -60,7 +60,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	{
 		_context = context;
 		await LoadLocationAsync(_stop.Token);
-		await RefreshAsync(_stop.Token);
+		await RefreshAsync(_stop.Token, includeRadar: true);
 		_loop = Task.Run(() => RefreshLoopAsync(_stop.Token));
 		_ = Task.Run(() => PlayRadarAsync(_stop.Token));
 		_catalogNotifier.CatalogChanged(CapabilityKinds.Weather, reason: "location config applied");
@@ -86,8 +86,12 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	public async Task<bool> ReloadEntriesAsync(CancellationToken cancellationToken = default)
 	{
 		await LoadLocationAsync(cancellationToken);
-		await RefreshAsync(cancellationToken);
+		_reading.Value = null;
+		_radarLoops[0] = null;
+		_radarLoops[1] = null;
+		_radarLoops[2] = null;
 		_catalogNotifier.CatalogChanged(CapabilityKinds.Weather, reason: "location changed");
+		await RefreshAsync(cancellationToken, includeRadar: true);
 		return true;
 	}
 
@@ -321,23 +325,53 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				Key = "zoom",
 				Direction = UiComponentDirections.Horizontal,
 				Justify = UiComponentJustify.SpaceBetween,
+				Align = "center",
+				Gap = UiSize.FromBasis(0.02, 0.04),
 				Children =
 				[
-					new UiButton
+					RadarZoomButton("wider", "Zoom out", () => ChangeZoom(-1)),
+					new UiTextRun
 					{
-						Key = "wider",
-						Events = [UiEventHandler.On(UiComponentEvents.Press, () => ChangeZoom(-1))],
-						Children = [new UiTextRun { Key = "wider-label", Text = "Wider", Size = 0.04 }]
+						Key = "zoom-level",
+						Text = UiText.From(RadarZoomLabel),
+						Size = UiSize.FromBasis(0.045, 0.7),
+						Align = "center",
+						Weight = UiComponentTextWeights.Bold,
+						MainSize = 0.22
 					},
-					new UiButton
-					{
-						Key = "closer",
-						Events = [UiEventHandler.On(UiComponentEvents.Press, () => ChangeZoom(1))],
-						Children = [new UiTextRun { Key = "closer-label", Text = "Closer", Size = 0.04 }]
-					}
+					RadarZoomButton("closer", "Zoom in", () => ChangeZoom(1))
 				]
 			}
 		]
+	};
+
+	private UiButton RadarZoomButton(string key, string label, Action press) => new()
+	{
+		Key = key,
+		Fill = true,
+		MainSize = 0.39,
+		Justify = UiComponentJustify.Center,
+		Align = "center",
+		Padding = UiSize.FromBasis(0.025, 0.12),
+		Events = [UiEventHandler.On(UiComponentEvents.Press, press)],
+		Children =
+		[
+			new UiTextRun
+			{
+				Key = $"{key}-label",
+				Text = label,
+				Size = UiSize.FromBasis(0.055, 0.55),
+				Weight = UiComponentTextWeights.Bold,
+				Align = "center"
+			}
+		]
+	};
+
+	private string RadarZoomLabel() => _radarZoom.Value switch
+	{
+		0 => "Wide",
+		2 => "Close",
+		_ => "Local"
 	};
 
 	private ForecastDay? Day(int index)
@@ -432,14 +466,20 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 
 	private async Task RefreshLoopAsync(CancellationToken cancellationToken)
 	{
-		using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
+		using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+		var radarDue = DateTimeOffset.UtcNow.AddMinutes(5);
 		while (await WaitAsync(timer, cancellationToken))
 		{
-			await RefreshAsync(cancellationToken);
+			var includeRadar = DateTimeOffset.UtcNow >= radarDue;
+			await RefreshAsync(cancellationToken, includeRadar);
+			if (includeRadar)
+			{
+				radarDue = DateTimeOffset.UtcNow.AddMinutes(5);
+			}
 		}
 	}
 
-	private async Task RefreshAsync(CancellationToken cancellationToken)
+	private async Task RefreshAsync(CancellationToken cancellationToken, bool includeRadar = false)
 	{
 		try
 		{
@@ -449,7 +489,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 			_logger.Information("Weatherzone {Location} {Temperature}° via postcode {Postcode}, radar {Radar}.",
 				reading.LocationName, Math.Round(reading.Temperature), reading.Postcode, reading.RadarName);
 
-			if (_context is not null)
+			if (includeRadar && _context is not null)
 			{
 				var bytes = await _client.RadarFramesAsync(reading.Latitude, reading.Longitude, 8, cancellationToken);
 				var frames = await RegisterFramesAsync(bytes, 1, cancellationToken);
