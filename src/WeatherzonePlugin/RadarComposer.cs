@@ -26,8 +26,10 @@ internal sealed class RadarComposer(HttpClient http)
 		{
 			foreach (var timestamp in timestamps)
 			{
-				using var radar = await LayerAsync("radar", radarZoom, originX, originY, timestamp, staticLayer: false, cancellationToken);
-				using var lightning = await LayerAsync("lightning", radarZoom, originX, originY, timestamp, staticLayer: false, cancellationToken);
+				var radarTask = LayerAsync("radar", radarZoom, originX, originY, timestamp, staticLayer: false, cancellationToken);
+				var lightningTask = LayerAsync("lightning", radarZoom, originX, originY, timestamp, staticLayer: false, cancellationToken);
+				using var radar = await radarTask;
+				using var lightning = await lightningTask;
 				withLightning.Add(Compose(basemap, borders, radar, lightning, labels, pixelX, pixelY));
 				radarOnly.Add(Compose(basemap, borders, radar, lightning: null, labels, pixelX, pixelY));
 			}
@@ -75,27 +77,45 @@ internal sealed class RadarComposer(HttpClient http)
 
 	private async Task<Bitmap> LayerAsync(string layer, int zoom, int originX, int originY, string timestamp, bool staticLayer, CancellationToken cancellationToken)
 	{
-		var image = new Bitmap(TileSize * 3, TileSize * 3);
-		using var graphics = Graphics.FromImage(image);
+		var tiles = new byte[9][];
+		var downloads = new Task[9];
 		for (var row = 0; row < 3; row++)
 		{
 			for (var column = 0; column < 3; column++)
 			{
+				var index = row * 3 + column;
 				var url = TileUrl(layer, zoom, originY + row, originX + column, timestamp, staticLayer);
-				try
-				{
-					var bytes = await http.GetByteArrayAsync(new Uri(url), cancellationToken);
-					using var stream = new MemoryStream(bytes);
-					using var tile = new Bitmap(stream);
-					graphics.DrawImage(tile, column * TileSize, row * TileSize, TileSize, TileSize);
-				}
-				catch (HttpRequestException)
-				{
-				}
+				downloads[index] = DownloadTileAsync(url, tiles, index, cancellationToken);
 			}
 		}
 
+		await Task.WhenAll(downloads);
+		var image = new Bitmap(TileSize * 3, TileSize * 3);
+		using var graphics = Graphics.FromImage(image);
+		for (var index = 0; index < tiles.Length; index++)
+		{
+			if (tiles[index] is not { Length: > 0 })
+			{
+				continue;
+			}
+
+			using var stream = new MemoryStream(tiles[index]);
+			using var tile = new Bitmap(stream);
+			graphics.DrawImage(tile, index % 3 * TileSize, index / 3 * TileSize, TileSize, TileSize);
+		}
+
 		return image;
+	}
+
+	private async Task DownloadTileAsync(string url, byte[][] tiles, int index, CancellationToken cancellationToken)
+	{
+		try
+		{
+			tiles[index] = await http.GetByteArrayAsync(new Uri(url), cancellationToken);
+		}
+		catch (HttpRequestException)
+		{
+		}
 	}
 
 	private static string TileUrl(string layer, int zoom, int row, int column, string timestamp, bool staticLayer)

@@ -39,6 +39,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	private readonly RadarLoop[] _radarLoops = [new(), new(), new()];
 	private UiResource? _radar;
 	private string? _radarStamp;
+	private int _zoomLoading;
 	private IUiEventOrigin? _pressOrigin;
 
 	public WeatherzoneIntegration(IPluginCatalogNotifier catalogNotifier, ILogger logger)
@@ -399,7 +400,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				Size = UiSize.FromBasis(0.032, 0.42),
 				Weight = UiComponentTextWeights.Bold,
 				Align = "center",
-				Color = "#D7DEE8"
+				Color = "#000000"
 			}
 		]
 	};
@@ -455,19 +456,27 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		var next = Math.Clamp(_radarZoom.Value + direction, 0, 2);
 		_radarZoom.Value = next;
 		_radarFrame.Value = 0;
-		if (_radarLoops[next] is null && Current is { } reading)
+		if (!HasFrames(next) && Current is { } reading)
 		{
 			_ = LoadZoomAsync(next, reading.Latitude, reading.Longitude);
 		}
 	}
 
+	private bool HasFrames(int zoom)
+	{
+		var loop = _radarLoops[Math.Clamp(zoom, 0, 2)];
+		var frames = _showLightning.Value ? loop.WithLightning : loop.RadarOnly;
+		return frames is { Length: > 0 };
+	}
+
 	private async Task LoadZoomAsync(int zoom, double latitude, double longitude)
 	{
-		if (_context is null)
+		if (_context is null || (_zoomLoading & (1 << zoom)) != 0)
 		{
 			return;
 		}
 
+		_zoomLoading |= 1 << zoom;
 		try
 		{
 			var frames = await _client.RadarFramesAsync(latitude, longitude, zoom + 7, _stop.Token);
@@ -477,6 +486,10 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		catch (Exception exception)
 		{
 			_logger.Warning(exception, "Could not load radar zoom {Zoom}.", zoom);
+		}
+		finally
+		{
+			_zoomLoading &= ~(1 << zoom);
 		}
 	}
 
@@ -617,6 +630,13 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				_radar = visible.Length > 0 ? visible[0] : _radar;
 				_radarRevision.Value++;
 				_radarStamp = await _client.NewestRadarTimestampAsync(cancellationToken);
+				foreach (var other in new[] { 0, 1, 2 })
+				{
+					if (other != zoom && !HasFrames(other))
+					{
+						_ = LoadZoomAsync(other, reading.Latitude, reading.Longitude);
+					}
+				}
 			}
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
