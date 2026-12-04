@@ -39,6 +39,7 @@ internal sealed class ForecastSession : IUiSession
 
 	public void Dispose()
 	{
+		_view.Dispose();
 	}
 
 	public ValueTask DisposeAsync()

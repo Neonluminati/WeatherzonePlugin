@@ -306,40 +306,51 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		]
 	};
 
-	private UiStack RadarDialog() => new()
+	private UiLayer RadarDialog() => new()
 	{
 		Key = "radar",
-		Justify = UiComponentJustify.SpaceBetween,
-		Gap = 0.01,
 		Fill = true,
 		Children =
 		[
-			new UiImage
+			new UiButton
 			{
 				Key = "frame",
+				Fill = true,
+				Background = "#000000",
 				Source = UiValue.From(CurrentRadarFrame),
-				Fill = true
+				Fit = UiComponentImageFits.Cover
 			},
 			new UiStack
 			{
 				Key = "zoom",
-				Direction = UiComponentDirections.Horizontal,
-				Justify = UiComponentJustify.SpaceBetween,
-				Align = "center",
-				Gap = UiSize.FromBasis(0.02, 0.04),
+				Fill = true,
+				Justify = UiComponentJustify.End,
+				Padding = UiSize.FromBasis(0.02),
 				Children =
 				[
-					RadarZoomButton("wider", "Zoom out", () => ChangeZoom(-1)),
-					new UiTextRun
+					new UiStack
 					{
-						Key = "zoom-level",
-						Text = UiText.From(RadarZoomLabel),
-						Size = UiSize.FromBasis(0.045, 0.7),
+						Key = "zoom-row",
+						Direction = UiComponentDirections.Horizontal,
+						Justify = UiComponentJustify.SpaceBetween,
 						Align = "center",
-						Weight = UiComponentTextWeights.Bold,
-						MainSize = 0.22
-					},
-					RadarZoomButton("closer", "Zoom in", () => ChangeZoom(1))
+						Gap = UiSize.FromBasis(0.02),
+						MainSize = 0.1,
+						Children =
+						[
+							RadarZoomButton("wider", "Zoom out", () => ChangeZoom(-1)),
+							new UiTextRun
+							{
+								Key = "zoom-level",
+								Text = UiText.From(RadarZoomLabel),
+								Size = UiSize.FromBasis(0.04),
+								Align = "center",
+								Weight = UiComponentTextWeights.Bold,
+								MainSize = 0.22
+							},
+							RadarZoomButton("closer", "Zoom in", () => ChangeZoom(1))
+						]
+					}
 				]
 			}
 		]
@@ -486,6 +497,11 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 			var reading = await _client.GetAsync(Postcode, Place, cancellationToken);
 			_reading.Value = reading;
 			LocationName = reading.LocationName;
+			if (_context is not null)
+			{
+				await _context.WeatherProvider.NotifySnapshotsChangedAsync(cancellationToken);
+			}
+
 			_logger.Information("Weatherzone {Location} {Temperature}° via postcode {Postcode}, radar {Radar}.",
 				reading.LocationName, Math.Round(reading.Temperature), reading.Postcode, reading.RadarName);
 
