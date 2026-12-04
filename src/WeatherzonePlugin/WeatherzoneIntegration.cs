@@ -347,7 +347,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 						[
 							RadarZoomButton("lightning", LightningLabel, ToggleLightning, 0.26),
 							RadarZoomButton("wider", () => "Zoom out", () => ChangeZoom(-1), 0.24),
-							RadarZoomButton("level", RadarZoomLabel, () => { }, 0.12),
+							RadarStatus("level", RadarZoomLabel, 0.18),
 							RadarZoomButton("closer", () => "Zoom in", () => ChangeZoom(1), 0.24)
 						]
 					}
@@ -376,6 +376,30 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				Size = UiSize.FromBasis(0.032, 0.42),
 				Weight = UiComponentTextWeights.Bold,
 				Align = "center"
+			}
+		]
+	};
+
+	private UiButton RadarStatus(string key, Func<string> label, double width) => new()
+	{
+		Key = key,
+		Fill = false,
+		MainSize = width,
+		Justify = UiComponentJustify.Center,
+		Align = "center",
+		Background = "#00000000",
+		Corner = "tile",
+		Padding = UiSize.FromBasis(0.02, 0.16),
+		Children =
+		[
+			new UiTextRun
+			{
+				Key = $"{key}-label",
+				Text = UiText.From(label),
+				Size = UiSize.FromBasis(0.032, 0.42),
+				Weight = UiComponentTextWeights.Bold,
+				Align = "center",
+				Color = "#D7DEE8"
 			}
 		]
 	};
