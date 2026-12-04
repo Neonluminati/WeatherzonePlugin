@@ -28,6 +28,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	private readonly ILogger _logger;
 	private readonly CancellationTokenSource _stop = new();
 	private readonly UiState<PlaceForecast?> _reading = new(null);
+	private readonly UiState<string> _placeName = new("Sydney, NSW");
 	private Task _loop = Task.CompletedTask;
 	private IIntegrationContext? _context;
 	private string? _widgetTypeId;
@@ -131,6 +132,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		if (Place is not null)
 		{
 			LocationName = Place.Label;
+			_placeName.Value = Place.Label;
 		}
 	}
 
@@ -238,7 +240,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 					new UiTextRun
 					{
 						Key = "location",
-						Text = UiText.From(() => Place?.Label ?? Current?.LocationName ?? LocationName),
+						Text = UiText.From(() => _placeName.Value),
 						Size = UiSize.FromBasis(0.065, 0.14),
 						Role = UiComponentTextRoles.Secondary,
 						MaxLines = 1
@@ -530,6 +532,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 
 			_reading.Value = reading;
 			LocationName = reading.LocationName;
+			_placeName.Value = reading.LocationName;
 			if (_context is not null)
 			{
 				await _context.WeatherProvider.NotifySnapshotsChangedAsync(cancellationToken);
