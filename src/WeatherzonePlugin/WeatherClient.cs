@@ -175,7 +175,6 @@ internal sealed class WeatherClient : IDisposable
 		}
 
 		var radar = RadarSites.Nearest(latitude, longitude);
-		var radarFrames = await new RadarComposer(_http).BuildAsync(latitude, longitude, radarZoom: 8, cancellationToken).ConfigureAwait(false);
 		var hour = observedAt is not null && DateTimeOffset.TryParse(observedAt, out var when)
 			? when.ToOffset(TimeSpan.FromHours(11)).Hour
 			: DateTimeOffset.Now.Hour;
@@ -191,7 +190,7 @@ internal sealed class WeatherClient : IDisposable
 			days,
 			radar.Id,
 			radar.Name,
-			radarFrames);
+			[]);
 	}
 
 	private async Task<string> AnonymousTokenAsync(CancellationToken cancellationToken)

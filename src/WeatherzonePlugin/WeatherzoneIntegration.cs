@@ -420,20 +420,21 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		try
 		{
 			var reading = await _client.GetAsync(Postcode, Place, cancellationToken);
+			_reading.Value = reading;
+			LocationName = reading.LocationName;
+			_logger.Information("Weatherzone {Location} {Temperature}° via postcode {Postcode}, radar {Radar}.",
+				reading.LocationName, Math.Round(reading.Temperature), reading.Postcode, reading.RadarName);
+
 			if (_context is not null)
 			{
-				var frames = await RegisterFramesAsync(reading.RadarFrames, 1, cancellationToken);
+				var bytes = await _client.RadarFramesAsync(reading.Latitude, reading.Longitude, 8, cancellationToken);
+				var frames = await RegisterFramesAsync(bytes, 1, cancellationToken);
 				_radarLoops[1] = frames;
 				_radarLoops[0] = null;
 				_radarLoops[2] = null;
 				_radarFrame.Value = 0;
 				_radar = frames[0];
 			}
-
-			_reading.Value = reading;
-			LocationName = reading.LocationName;
-			_logger.Information("Weatherzone {Location} {Temperature}° via postcode {Postcode}, radar {Radar}.",
-				reading.LocationName, Math.Round(reading.Temperature), reading.Postcode, reading.RadarName);
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
