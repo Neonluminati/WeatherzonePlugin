@@ -323,6 +323,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				Key = "frame",
 				Fill = true,
 				Background = "#000000",
+				Corner = "tile",
 				Source = UiValue.From(CurrentRadarFrame),
 				Fit = UiComponentImageFits.Cover
 			},
@@ -331,31 +332,23 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				Key = "zoom",
 				Fill = true,
 				Justify = UiComponentJustify.End,
-				Padding = UiSize.FromBasis(0.02),
+				Padding = UiSize.FromBasis(0.03, 0.04),
+				Gap = UiSize.FromBasis(0.012),
 				Children =
 				[
+					RadarZoomButton("lightning", LightningLabel, ToggleLightning),
 					new UiStack
 					{
 						Key = "zoom-row",
 						Direction = UiComponentDirections.Horizontal,
 						Justify = UiComponentJustify.SpaceBetween,
 						Align = "center",
-						Gap = UiSize.FromBasis(0.02),
-						MainSize = 0.1,
+						Gap = UiSize.FromBasis(0.012),
 						Children =
 						[
-							RadarZoomButton("lightning", LightningLabel, ToggleLightning, 0.28),
-							RadarZoomButton("wider", () => "Zoom out", () => ChangeZoom(-1), 0.24),
-							new UiTextRun
-							{
-								Key = "zoom-level",
-								Text = UiText.From(RadarZoomLabel),
-								Size = UiSize.FromBasis(0.04),
-								Align = "center",
-								Weight = UiComponentTextWeights.Bold,
-								MainSize = 0.2
-							},
-							RadarZoomButton("closer", () => "Zoom in", () => ChangeZoom(1), 0.24)
+							RadarZoomButton("wider", () => "Zoom out", () => ChangeZoom(-1)),
+							RadarZoomButton("level", RadarZoomLabel, () => { }),
+							RadarZoomButton("closer", () => "Zoom in", () => ChangeZoom(1))
 						]
 					}
 				]
@@ -363,14 +356,16 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		]
 	};
 
-	private UiButton RadarZoomButton(string key, Func<string> label, Action press, double mainSize) => new()
+	private UiButton RadarZoomButton(string key, Func<string> label, Action press) => new()
 	{
 		Key = key,
 		Fill = true,
-		MainSize = mainSize,
+		MainSize = 0.09,
 		Justify = UiComponentJustify.Center,
 		Align = "center",
-		Padding = UiSize.FromBasis(0.025, 0.12),
+		Background = "#102033",
+		Corner = "tile",
+		Padding = UiSize.FromBasis(0.02, 0.16),
 		Events = [UiEventHandler.On(UiComponentEvents.Press, press)],
 		Children =
 		[
@@ -378,7 +373,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 			{
 				Key = $"{key}-label",
 				Text = UiText.From(label),
-				Size = UiSize.FromBasis(0.055, 0.55),
+				Size = UiSize.FromBasis(0.032, 0.42),
 				Weight = UiComponentTextWeights.Bold,
 				Align = "center"
 			}
