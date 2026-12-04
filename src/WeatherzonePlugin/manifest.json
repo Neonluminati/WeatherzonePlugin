@@ -20,7 +20,7 @@
   },
   "license": "MIT",
   "homepage": "https://www.weatherzone.com.au",
-  "repository": "https://github.com/Neonluminati/WeatherzonePlugin",
+  "repository": "https://github.com/Neonluminati/WeatherzonePlugin.",
   "compatibility": {
     "macroDeck": ">=3.0.0-0"
   },
