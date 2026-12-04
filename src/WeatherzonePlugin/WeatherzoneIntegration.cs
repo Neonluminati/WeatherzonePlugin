@@ -1,0 +1,458 @@
+using MacroDeck.Plugin.Hosting.Integrations;
+using MacroDeck.Plugin.Hosting.Integrations.HostApis;
+using MacroDeck.Plugin.Protocol.Handshake;
+using MacroDeck.Sdk;
+using MacroDeck.Sdk.Actions;
+using MacroDeck.Sdk.ConfigFlow;
+using MacroDeck.Sdk.Ui;
+using MacroDeck.Sdk.Weather;
+using MacroDeck.Sdk.Widgets;
+using MacroDeck.Ui.Components;
+using MacroDeck.Ui.Dsl;
+using MacroDeck.Ui.Model.Resources;
+using MacroDeck.Ui.Model.Surfaces;
+using MacroDeck.Ui.Runtime;
+using Serilog;
+
+namespace WeatherzonePlugin;
+
+public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProvider, IWeatherProvider, IWidgetTypeProvider, IUiProvider
+{
+	internal const string StationId = "location";
+	private const string RadarViewId = "radar";
+	private const double ScaleLow = 5;
+	private const double ScaleHigh = 45;
+
+	private readonly WeatherClient _client = new();
+	private readonly IPluginCatalogNotifier _catalogNotifier;
+	private readonly ILogger _logger;
+	private readonly CancellationTokenSource _stop = new();
+	private readonly UiState<PlaceForecast?> _reading = new(null);
+	private Task _loop = Task.CompletedTask;
+	private IIntegrationContext? _context;
+	private string? _widgetTypeId;
+	private readonly UiState<int> _radarZoom = new(1);
+	private readonly UiState<int> _radarFrame = new(0);
+	private readonly UiResource[]?[] _radarLoops = new UiResource[3][];
+	private UiResource? _radar;
+	private IUiEventOrigin? _pressOrigin;
+
+	public WeatherzoneIntegration(IPluginCatalogNotifier catalogNotifier, ILogger logger)
+	{
+		_catalogNotifier = catalogNotifier;
+		_logger = logger.ForContext<WeatherzoneIntegration>();
+		Station = new WeatherzoneStation(this);
+	}
+
+	public IReadOnlyList<IActionDefinition> Actions { get; } = [];
+
+	internal WeatherzoneStation Station { get; }
+
+	internal string Postcode { get; private set; } = "2000";
+
+	internal PlaceOption? Place { get; private set; }
+
+	internal string LocationName { get; private set; } = "Sydney, NSW";
+
+	internal PlaceForecast? Current => _reading.Value;
+
+	public async Task InitializeAsync(IIntegrationContext context)
+	{
+		_context = context;
+		var entries = await context.Config.GetEntriesAsync();
+		if (entries.Count > 0)
+		{
+			var stored = await context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.PostcodeField);
+			if (LocationConfigFlow.IsPostcode(stored))
+			{
+				Postcode = stored!.Trim();
+			}
+
+			Place = PlaceOption.Parse(await context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.PlaceField));
+			var location = await context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.LocationField);
+			if (Place is null && (LocationConfigFlow.IsPostcode(Postcode) || !string.IsNullOrWhiteSpace(location)))
+			{
+				Place = (await _client.FindAsync(Postcode, location, _stop.Token)).FirstOrDefault();
+			}
+
+			if (LocationConfigFlow.IsPostcode(Place?.Postcode))
+			{
+				Postcode = Place!.Postcode;
+			}
+		}
+
+		await RefreshAsync(_stop.Token);
+		_loop = Task.Run(() => RefreshLoopAsync(_stop.Token));
+		_ = Task.Run(() => PlayRadarAsync(_stop.Token));
+		_catalogNotifier.CatalogChanged(CapabilityKinds.Weather, reason: "location config applied");
+	}
+
+	public async Task ShutdownAsync()
+	{
+		await _stop.CancelAsync();
+		try
+		{
+			await _loop;
+		}
+		catch (OperationCanceledException)
+		{
+		}
+
+		_client.Dispose();
+		_context = null;
+	}
+
+	public IConfigFlow CreateConfigFlow() => new LocationConfigFlow();
+
+	public bool AllowsMultipleConfigurations => false;
+
+	public IReadOnlyList<WeatherStationInstance> GetInstances()
+		=> [new WeatherStationInstance(StationId, LocationName)];
+
+	public IWeatherStation? GetStation(string instanceId)
+		=> string.Equals(instanceId, StationId, StringComparison.Ordinal) ? Station : null;
+
+	public async Task InitializeAsync(IWidgetTypeProviderContext context, CancellationToken cancellationToken = default)
+	{
+		var registration = await context.RegisterWidgetTypeAsync(
+			new WidgetTypeDescriptor(
+				"forecast",
+				"Weatherzone",
+				"Forecast for an Australian postcode. Press the tile for the nearest radar."),
+			cancellationToken);
+		_widgetTypeId = registration.WidgetTypeId;
+	}
+
+	public IReadOnlyList<UiSurfaceDeclaration> Surfaces { get; } =
+	[
+		new() { Kind = UiSurfaceKinds.Widget, SessionMode = UiSessionModes.Shared },
+		new() { Kind = UiSurfaceKinds.Preview, SessionMode = UiSessionModes.Shared },
+		new() { Kind = UiSurfaceKinds.Dialog, SessionMode = UiSessionModes.Exclusive }
+	];
+
+	public Task<IUiSession?> CreateSessionAsync(UiSessionRequest request, CancellationToken cancellationToken)
+	{
+		var surface = request.Surface;
+		if (surface.Kind == UiSurfaceKinds.Dialog)
+		{
+			if (surface.Attributes[UiDialogSurfaceAttributes.ViewId].GetString() != RadarViewId)
+			{
+				return Task.FromResult<IUiSession?>(null);
+			}
+
+			return Task.FromResult<IUiSession?>(new ForecastSession(new UiView(surface, RadarDialog()), _ => { }));
+		}
+
+		if (surface.Kind is not (UiSurfaceKinds.Widget or UiSurfaceKinds.Preview))
+		{
+			return Task.FromResult<IUiSession?>(null);
+		}
+
+		if (_widgetTypeId is not null
+			&& surface.Attributes[UiWidgetSurfaceAttributes.WidgetType].GetString() != _widgetTypeId)
+		{
+			return Task.FromResult<IUiSession?>(null);
+		}
+
+		var session = new ForecastSession(new UiView(surface, BuildTile()), RememberPress);
+		return Task.FromResult<IUiSession?>(session);
+	}
+
+	private UiButton BuildTile() => new()
+	{
+		Key = "weatherzone",
+		Background = "transparent",
+		Padding = 0.06,
+		Events = [UiEventHandler.On(UiComponentEvents.Press, OpenRadar)],
+		Children =
+		[
+			new UiStack
+			{
+				Key = "body",
+				Justify = UiComponentJustify.SpaceBetween,
+				Gap = UiSize.FromBasis(0.02, 0.08),
+				Fill = true,
+				Children =
+				[
+					new UiStack
+					{
+						Key = "now",
+						Direction = UiComponentDirections.Horizontal,
+						Justify = UiComponentJustify.SpaceBetween,
+						Align = "center",
+						Children =
+						[
+							new UiTextRun
+							{
+								Key = "now-icon",
+								Text = UiText.From(() => Current is { } reading ? WeatherText.Glyph(reading.WeatherCode) : "…"),
+								Size = UiSize.FromBasis(0.2, 0.34)
+							},
+							new UiTextRun
+							{
+								Key = "now-temp",
+								Text = UiText.From(() => Current is { } reading ? $"{Math.Round(reading.Temperature):0}°" : "—"),
+								Size = UiSize.FromBasis(0.24, 0.4),
+								Weight = UiComponentTextWeights.Bold
+							}
+						]
+					},
+					new UiTextRun
+					{
+						Key = "summary",
+						Text = UiText.From(() => Current is { } reading ? WeatherText.Summary(reading.WeatherCode) : "Loading"),
+						Size = UiSize.FromBasis(0.1, 0.2),
+						Weight = UiComponentTextWeights.Bold,
+						MaxLines = 1
+					},
+					new UiTextRun
+					{
+						Key = "location",
+						Text = UiText.From(() => Current?.LocationName ?? LocationName),
+						Size = UiSize.FromBasis(0.065, 0.14),
+						Role = UiComponentTextRoles.Secondary,
+						MaxLines = 1
+					},
+					new UiStack
+					{
+						Key = "days",
+						Gap = UiSize.FromBasis(0.012, 0.04),
+						Fill = true,
+						Children = Enumerable.Range(0, 5).Select(DayRow).ToArray()
+					}
+				]
+			}
+		]
+	};
+
+	private UiStack DayRow(int index) => new()
+	{
+		Key = $"day-{index}",
+		Direction = UiComponentDirections.Horizontal,
+		Align = "center",
+		Gap = UiSize.FromBasis(0.012, 0.04),
+		Fill = true,
+		Children =
+		[
+			new UiTextRun
+			{
+				Key = "dow",
+				Text = UiText.From(() => DayLabel(index)),
+				Size = UiSize.FromBasis(0.08, 0.72),
+				Weight = UiComponentTextWeights.Bold,
+				MainSize = 0.14
+			},
+			new UiTextRun
+			{
+				Key = "glyph",
+				Text = UiText.From(() => Day(index) is { } day ? WeatherText.Glyph(day.Code) : ""),
+				Size = UiSize.FromBasis(0.08, 0.72),
+				MainSize = 0.12
+			},
+			new UiTextRun
+			{
+				Key = "min",
+				Text = UiText.From(() => Day(index) is { } day ? $"{day.Min}°" : ""),
+				Size = UiSize.FromBasis(0.075, 0.7),
+				Align = "end",
+				MainSize = 0.16
+			},
+			new UiRangeBar
+			{
+				Key = "bar",
+				Start = UiValue.From(() => Position(Day(index)?.Min)),
+				End = UiValue.From(() => Position(Day(index)?.Max)),
+				StartColor = "#7CDB4A",
+				EndColor = "#E85D04",
+				Thickness = UiSize.FromBasis(0.035, 0.4),
+				Fill = true
+			},
+			new UiTextRun
+			{
+				Key = "max",
+				Text = UiText.From(() => Day(index) is { } day ? $"{day.Max}°" : ""),
+				Size = UiSize.FromBasis(0.075, 0.7),
+				Weight = UiComponentTextWeights.Bold,
+				MainSize = 0.16
+			}
+		]
+	};
+
+	private UiStack RadarDialog() => new()
+	{
+		Key = "radar",
+		Justify = UiComponentJustify.SpaceBetween,
+		Gap = 0.01,
+		Fill = true,
+		Children =
+		[
+			new UiImage
+			{
+				Key = "frame",
+				Source = UiValue.From(CurrentRadarFrame),
+				Fill = true
+			},
+			new UiStack
+			{
+				Key = "zoom",
+				Direction = UiComponentDirections.Horizontal,
+				Justify = UiComponentJustify.SpaceBetween,
+				Children =
+				[
+					new UiButton
+					{
+						Key = "wider",
+						Events = [UiEventHandler.On(UiComponentEvents.Press, () => ChangeZoom(-1))],
+						Children = [new UiTextRun { Key = "wider-label", Text = "Wider", Size = 0.04 }]
+					},
+					new UiButton
+					{
+						Key = "closer",
+						Events = [UiEventHandler.On(UiComponentEvents.Press, () => ChangeZoom(1))],
+						Children = [new UiTextRun { Key = "closer-label", Text = "Closer", Size = 0.04 }]
+					}
+				]
+			}
+		]
+	};
+
+	private ForecastDay? Day(int index)
+		=> Current is { } reading && index < reading.Days.Count ? reading.Days[index] : null;
+
+	private string DayLabel(int index)
+		=> Day(index) is { } day ? day.Date.ToString("ddd")[..2] : "";
+
+	private static double Position(int? temperature)
+		=> temperature is int value ? Math.Clamp((value - ScaleLow) / (ScaleHigh - ScaleLow), 0.02, 0.98) : 0;
+
+	private void OpenRadar()
+	{
+		if (_pressOrigin is not { } origin)
+		{
+			return;
+		}
+
+		_ = origin.ShowModalAsync(new ModalDefinition { ViewId = RadarViewId, Title = "Radar" }, CancellationToken.None);
+	}
+
+	internal void RememberPress(IUiEventOrigin origin) => _pressOrigin = origin;
+
+	private UiResource CurrentRadarFrame()
+	{
+		var frames = _radarLoops[Math.Clamp(_radarZoom.Value, 0, 2)] ?? _radarLoops[1];
+		if (frames is not { Length: > 0 })
+		{
+			return _radar!;
+		}
+
+		return frames[_radarFrame.Value % frames.Length];
+	}
+
+	private void ChangeZoom(int direction)
+	{
+		var next = Math.Clamp(_radarZoom.Value + direction, 0, 2);
+		_radarZoom.Value = next;
+		_radarFrame.Value = 0;
+		if (_radarLoops[next] is null && Current is { } reading)
+		{
+			_ = LoadZoomAsync(next, reading.Latitude, reading.Longitude);
+		}
+	}
+
+	private async Task LoadZoomAsync(int zoom, double latitude, double longitude)
+	{
+		if (_context is null)
+		{
+			return;
+		}
+
+		try
+		{
+			var frames = await _client.RadarFramesAsync(latitude, longitude, zoom + 7, _stop.Token);
+			_radarLoops[zoom] = await RegisterFramesAsync(frames, zoom, _stop.Token);
+			_radarFrame.Value = 0;
+		}
+		catch (Exception exception)
+		{
+			_logger.Warning(exception, "Could not load radar zoom {Zoom}.", zoom);
+		}
+	}
+
+	private async Task<UiResource[]> RegisterFramesAsync(IReadOnlyList<byte[]> frames, int zoom, CancellationToken cancellationToken)
+	{
+		var resources = new UiResource[frames.Count];
+		for (var index = 0; index < frames.Count; index++)
+		{
+			resources[index] = await _context!.UiResources.RegisterAsync(
+				$"radar-{zoom}-{index}",
+				frames[index],
+				"image/png",
+				cancellationToken);
+		}
+
+		return resources;
+	}
+
+	private async Task PlayRadarAsync(CancellationToken cancellationToken)
+	{
+		using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(700));
+		while (await WaitAsync(timer, cancellationToken))
+		{
+			var frames = _radarLoops[Math.Clamp(_radarZoom.Value, 0, 2)];
+			if (frames is { Length: > 1 })
+			{
+				_radarFrame.Value = (_radarFrame.Value + 1) % frames.Length;
+			}
+		}
+	}
+
+	private async Task RefreshLoopAsync(CancellationToken cancellationToken)
+	{
+		using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
+		while (await WaitAsync(timer, cancellationToken))
+		{
+			await RefreshAsync(cancellationToken);
+		}
+	}
+
+	private async Task RefreshAsync(CancellationToken cancellationToken)
+	{
+		try
+		{
+			var reading = await _client.GetAsync(Postcode, Place, cancellationToken);
+			if (_context is not null)
+			{
+				var frames = await RegisterFramesAsync(reading.RadarFrames, 1, cancellationToken);
+				_radarLoops[1] = frames;
+				_radarLoops[0] = null;
+				_radarLoops[2] = null;
+				_radarFrame.Value = 0;
+				_radar = frames[0];
+			}
+
+			_reading.Value = reading;
+			LocationName = reading.LocationName;
+			_logger.Information("Weatherzone {Location} {Temperature}° via postcode {Postcode}, radar {Radar}.",
+				reading.LocationName, Math.Round(reading.Temperature), reading.Postcode, reading.RadarName);
+		}
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+		{
+		}
+		catch (Exception exception)
+		{
+			_logger.Warning(exception, "Weatherzone refresh failed for postcode {Postcode}.", Postcode);
+		}
+	}
+
+	private static async Task<bool> WaitAsync(PeriodicTimer timer, CancellationToken cancellationToken)
+	{
+		try
+		{
+			return await timer.WaitForNextTickAsync(cancellationToken);
+		}
+		catch (OperationCanceledException)
+		{
+			return false;
+		}
+	}
+}
