@@ -35,6 +35,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	private readonly UiState<int> _radarFrame = new(0);
 	private readonly UiResource[]?[] _radarLoops = new UiResource[3][];
 	private UiResource? _radar;
+	private string? _radarStamp;
 	private IUiEventOrigin? _pressOrigin;
 
 	public WeatherzoneIntegration(IPluginCatalogNotifier catalogNotifier, ILogger logger)
@@ -87,6 +88,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	{
 		await LoadLocationAsync(cancellationToken);
 		_reading.Value = null;
+		_radarStamp = null;
 		_radarLoops[0] = null;
 		_radarLoops[1] = null;
 		_radarLoops[2] = null;
@@ -477,15 +479,41 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 
 	private async Task RefreshLoopAsync(CancellationToken cancellationToken)
 	{
-		using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
-		var radarDue = DateTimeOffset.UtcNow.AddMinutes(5);
+		using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+		var weatherDue = DateTimeOffset.UtcNow.AddMinutes(1);
 		while (await WaitAsync(timer, cancellationToken))
 		{
-			var includeRadar = DateTimeOffset.UtcNow >= radarDue;
+			var now = DateTimeOffset.UtcNow;
+			var includeWeather = now >= weatherDue;
+			string? stamp = null;
+			try
+			{
+				stamp = await _client.NewestRadarTimestampAsync(cancellationToken);
+			}
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+			{
+				return;
+			}
+			catch (Exception exception)
+			{
+				_logger.Warning(exception, "Could not check for a new Weatherzone radar image.");
+			}
+
+			var includeRadar = stamp is not null && stamp != _radarStamp;
+			if (!includeWeather && !includeRadar)
+			{
+				continue;
+			}
+
 			await RefreshAsync(cancellationToken, includeRadar);
 			if (includeRadar)
 			{
-				radarDue = DateTimeOffset.UtcNow.AddMinutes(5);
+				_radarStamp = stamp;
+			}
+
+			if (includeWeather)
+			{
+				weatherDue = DateTimeOffset.UtcNow.AddMinutes(1);
 			}
 		}
 	}
@@ -495,11 +523,17 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 		try
 		{
 			var reading = await _client.GetAsync(Postcode, Place, cancellationToken);
+			if (Place is not null)
+			{
+				reading = reading with { LocationName = Place.Label };
+			}
+
 			_reading.Value = reading;
 			LocationName = reading.LocationName;
 			if (_context is not null)
 			{
 				await _context.WeatherProvider.NotifySnapshotsChangedAsync(cancellationToken);
+				_catalogNotifier.CatalogChanged(CapabilityKinds.Weather, reason: "weather updated");
 			}
 
 			_logger.Information("Weatherzone {Location} {Temperature}° via postcode {Postcode}, radar {Radar}.",
@@ -514,6 +548,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 				_radarLoops[2] = null;
 				_radarFrame.Value = 0;
 				_radar = frames[0];
+				_radarStamp = await _client.NewestRadarTimestampAsync(cancellationToken);
 			}
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

@@ -399,5 +399,8 @@ internal sealed class WeatherClient : IDisposable
 	public Task<IReadOnlyList<byte[]>> RadarFramesAsync(double latitude, double longitude, int zoom, CancellationToken cancellationToken)
 		=> new RadarComposer(_http).BuildAsync(latitude, longitude, zoom, cancellationToken);
 
+	public Task<string?> NewestRadarTimestampAsync(CancellationToken cancellationToken)
+		=> new RadarComposer(_http).NewestTimestampAsync(cancellationToken);
+
 	public void Dispose() => _http.Dispose();
 }

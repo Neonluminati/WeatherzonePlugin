@@ -19,7 +19,7 @@ internal sealed class WeatherzoneStation(WeatherzoneIntegration integration) : I
 		return Task.FromResult(new WeatherSnapshot
 		{
 			IsAvailable = true,
-			LocationName = reading.LocationName,
+			LocationName = integration.Place?.Label ?? reading.LocationName,
 			Unit = TemperatureUnit.Celsius,
 			Temperature = reading.Temperature,
 			Condition = WeatherText.Condition(reading.WeatherCode),

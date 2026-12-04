@@ -40,6 +40,12 @@ internal sealed class RadarComposer(HttpClient http)
 		return frames;
 	}
 
+	public async Task<string?> NewestTimestampAsync(CancellationToken cancellationToken)
+	{
+		var stamps = await LatestTimestampsAsync(cancellationToken);
+		return stamps.Length == 0 ? null : stamps[^1];
+	}
+
 	private async Task<string[]> LatestTimestampsAsync(CancellationToken cancellationToken)
 	{
 		using var json = JsonDocument.Parse(await http.GetStringAsync(
