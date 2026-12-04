@@ -16,7 +16,7 @@ using Serilog;
 
 namespace WeatherzonePlugin;
 
-public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProvider, IWeatherProvider, IWidgetTypeProvider, IUiProvider
+public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProvider, IConfigEntryLifecycle, IWeatherProvider, IWidgetTypeProvider, IUiProvider
 {
 	internal const string StationId = "location";
 	private const string RadarViewId = "radar";
@@ -59,28 +59,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	public async Task InitializeAsync(IIntegrationContext context)
 	{
 		_context = context;
-		var entries = await context.Config.GetEntriesAsync();
-		if (entries.Count > 0)
-		{
-			var stored = await context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.PostcodeField);
-			if (LocationConfigFlow.IsPostcode(stored))
-			{
-				Postcode = stored!.Trim();
-			}
-
-			Place = PlaceOption.Parse(await context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.PlaceField));
-			var location = await context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.LocationField);
-			if (Place is null && (LocationConfigFlow.IsPostcode(Postcode) || !string.IsNullOrWhiteSpace(location)))
-			{
-				Place = (await _client.FindAsync(Postcode, location, _stop.Token)).FirstOrDefault();
-			}
-
-			if (LocationConfigFlow.IsPostcode(Place?.Postcode))
-			{
-				Postcode = Place!.Postcode;
-			}
-		}
-
+		await LoadLocationAsync(_stop.Token);
 		await RefreshAsync(_stop.Token);
 		_loop = Task.Run(() => RefreshLoopAsync(_stop.Token));
 		_ = Task.Run(() => PlayRadarAsync(_stop.Token));
@@ -103,6 +82,51 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 	}
 
 	public IConfigFlow CreateConfigFlow() => new LocationConfigFlow();
+
+	public async Task<bool> ReloadEntriesAsync(CancellationToken cancellationToken = default)
+	{
+		await LoadLocationAsync(cancellationToken);
+		await RefreshAsync(cancellationToken);
+		_catalogNotifier.CatalogChanged(CapabilityKinds.Weather, reason: "location changed");
+		return true;
+	}
+
+	private async Task LoadLocationAsync(CancellationToken cancellationToken)
+	{
+		if (_context is null)
+		{
+			return;
+		}
+
+		var entries = await _context.Config.GetEntriesAsync();
+		if (entries.Count == 0)
+		{
+			return;
+		}
+
+		var stored = await _context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.PostcodeField);
+		if (LocationConfigFlow.IsPostcode(stored))
+		{
+			Postcode = stored!.Trim();
+		}
+
+		Place = PlaceOption.Parse(await _context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.PlaceField));
+		var location = await _context.Config.GetStringAsync(entries[0].Id, LocationConfigFlow.LocationField);
+		if (Place is null && (LocationConfigFlow.IsPostcode(Postcode) || !string.IsNullOrWhiteSpace(location)))
+		{
+			Place = (await _client.FindAsync(Postcode, location, cancellationToken)).FirstOrDefault();
+		}
+
+		if (LocationConfigFlow.IsPostcode(Place?.Postcode))
+		{
+			Postcode = Place!.Postcode;
+		}
+
+		if (Place is not null)
+		{
+			LocationName = Place.Label;
+		}
+	}
 
 	public bool AllowsMultipleConfigurations => false;
 
@@ -208,7 +232,7 @@ public sealed class WeatherzoneIntegration : IPluginIntegration, IConfigFlowProv
 					new UiTextRun
 					{
 						Key = "location",
-						Text = UiText.From(() => Current?.LocationName ?? LocationName),
+						Text = UiText.From(() => Place?.Label ?? Current?.LocationName ?? LocationName),
 						Size = UiSize.FromBasis(0.065, 0.14),
 						Role = UiComponentTextRoles.Secondary,
 						MaxLines = 1

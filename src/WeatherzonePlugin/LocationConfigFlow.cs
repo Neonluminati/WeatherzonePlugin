@@ -61,7 +61,7 @@ internal sealed class LocationConfigFlow : IConfigFlow
 
 			if (places.Count == 1)
 			{
-				return ConfigFlowResult.Complete($"Weatherzone ({places[0].Label})");
+				return Done(places[0]);
 			}
 
 			var hint = hasPostcode && hasLocation
@@ -82,7 +82,22 @@ internal sealed class LocationConfigFlow : IConfigFlow
 			return ConfigFlowResult.Error(QueryForm(), "Choose a location from the list.");
 		}
 
-		return ConfigFlowResult.Complete($"Weatherzone ({place.Label})");
+		return Done(place);
+	}
+
+	private static ConfigFlowResult Done(PlaceOption place)
+	{
+		var values = new Dictionary<string, ConfigFlowValue>
+		{
+			[PlaceField] = ConfigFlowValue.Plain(place.Value),
+			[LocationField] = ConfigFlowValue.Plain(place.Name)
+		};
+		if (IsPostcode(place.Postcode))
+		{
+			values[PostcodeField] = ConfigFlowValue.Plain(place.Postcode);
+		}
+
+		return ConfigFlowResult.Complete($"Weatherzone ({place.Label})", values);
 	}
 
 	internal static bool IsPostcode(string? value)
