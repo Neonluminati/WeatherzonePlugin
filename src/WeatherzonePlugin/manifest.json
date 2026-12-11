@@ -3,12 +3,19 @@
   "manifestVersion": 1,
   "id": "dev.neonluminati.weatherzone",
   "name": "Weatherzone",
-  "version": "1.0.0",
-  "description": "Australian observations, a 7-day forecast, and an animated local radar with lightning, from Weatherzone.",
+  "version": "1.0.6",
+  "description": "Australian observations, a 7-day forecast, and an animated local radar with lightning, from Weatherzone. Runs on Windows and Linux.",
   "icon": "Assets/icon.svg",
   "entrypoints": {
     "win-x64": {
       "executable": "runtimes/win-x64/WeatherzonePlugin.dll",
+      "runtime": {
+        "kind": "FrameworkDependent",
+        "dotnetVersion": "10.0"
+      }
+    },
+    "linux-x64": {
+      "executable": "runtimes/linux-x64/WeatherzonePlugin.dll",
       "runtime": {
         "kind": "FrameworkDependent",
         "dotnetVersion": "10.0"

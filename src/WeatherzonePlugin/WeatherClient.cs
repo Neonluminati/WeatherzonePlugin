@@ -134,7 +134,6 @@ internal sealed class WeatherClient : IDisposable
 	public Task<PlaceForecast> GetAsync(string postcode, CancellationToken cancellationToken)
 		=> GetAsync(postcode, place: null, cancellationToken);
 
-	[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 	public async Task<PlaceForecast> GetAsync(string postcode, PlaceOption? place, CancellationToken cancellationToken)
 	{
 		place ??= (await FindPlacesAsync(postcode, cancellationToken)).FirstOrDefault()
@@ -395,7 +394,6 @@ internal sealed class WeatherClient : IDisposable
 		return JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
 	}
 
-	[System.Runtime.Versioning.SupportedOSPlatform("windows")]
 	public Task<RadarFrameSet> RadarFramesAsync(double latitude, double longitude, int zoom, CancellationToken cancellationToken)
 		=> new RadarComposer(_http).BuildAsync(latitude, longitude, zoom, cancellationToken);
 

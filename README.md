@@ -4,7 +4,7 @@
 
 Unofficial Macro Deck 3 plugin for Australian weather. It is not affiliated with Weatherzone or the Bureau of Meteorology.
 
-Locations are limited to Australia.
+Locations are limited to Australia. The same package runs on Windows (`win-x64`) and Linux (`linux-x64`). Radar frames are drawn with SkiaSharp so both systems show the same loop, zoom, and lightning heat map.
 
 ## What it shows
 

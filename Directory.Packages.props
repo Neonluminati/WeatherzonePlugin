@@ -12,7 +12,8 @@
         <PackageVersion Include="MacroDeck.Plugin.Hosting" Version="$(MacroDeckSdkVersion)" />
         <PackageVersion Include="MacroDeck.Plugin.Serilog" Version="$(MacroDeckSdkVersion)" />
         <PackageVersion Include="MacroDeck.Sdk" Version="$(MacroDeckSdkVersion)" />
-        <PackageVersion Include="System.Drawing.Common" Version="9.0.11" />
+        <PackageVersion Include="SkiaSharp" Version="4.159.0" />
+        <PackageVersion Include="SkiaSharp.NativeAssets.Linux" Version="4.159.0" />
     </ItemGroup>
 
 </Project>

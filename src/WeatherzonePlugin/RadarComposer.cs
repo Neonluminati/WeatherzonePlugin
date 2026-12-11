@@ -1,11 +1,8 @@
-using System.Runtime.Versioning;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Text.Json;
+using SkiaSharp;
 
 namespace WeatherzonePlugin;
 
-[SupportedOSPlatform("windows")]
 internal sealed class RadarComposer(HttpClient http)
 {
 	private const int TileSize = 512;
@@ -75,7 +72,7 @@ internal sealed class RadarComposer(HttpClient http)
 		return (originX, originY, pixelX, pixelY);
 	}
 
-	private async Task<Bitmap> LayerAsync(string layer, int zoom, int originX, int originY, string timestamp, bool staticLayer, CancellationToken cancellationToken)
+	private async Task<SKBitmap> LayerAsync(string layer, int zoom, int originX, int originY, string timestamp, bool staticLayer, CancellationToken cancellationToken)
 	{
 		var tiles = new byte[9][];
 		var downloads = new Task[9];
@@ -90,8 +87,9 @@ internal sealed class RadarComposer(HttpClient http)
 		}
 
 		await Task.WhenAll(downloads);
-		var image = new Bitmap(TileSize * 3, TileSize * 3);
-		using var graphics = Graphics.FromImage(image);
+		var image = new SKBitmap(TileSize * 3, TileSize * 3);
+		using var canvas = new SKCanvas(image);
+		canvas.Clear(SKColors.Transparent);
 		for (var index = 0; index < tiles.Length; index++)
 		{
 			if (tiles[index] is not { Length: > 0 })
@@ -99,9 +97,15 @@ internal sealed class RadarComposer(HttpClient http)
 				continue;
 			}
 
-			using var stream = new MemoryStream(tiles[index]);
-			using var tile = new Bitmap(stream);
-			graphics.DrawImage(tile, index % 3 * TileSize, index / 3 * TileSize, TileSize, TileSize);
+			using var tile = SKBitmap.Decode(tiles[index]);
+			if (tile is null)
+			{
+				continue;
+			}
+
+			var x = index % 3 * TileSize;
+			var y = index / 3 * TileSize;
+			canvas.DrawBitmap(tile, new SKRect(x, y, x + TileSize, y + TileSize), SKSamplingOptions.Default);
 		}
 
 		return image;
@@ -140,28 +144,29 @@ internal sealed class RadarComposer(HttpClient http)
 		return $"https://gs.weatherzone.com.au/map/v1/wmts/rest/{name}/EPSG:900913_512/EPSG:900913_512:{zoom}/{row}/{column}?format={format}";
 	}
 
-	private static byte[] Compose(Bitmap basemap, Bitmap borders, Bitmap radar, Bitmap? lightning, Bitmap labels, int pixelX, int pixelY)
+	private static byte[] Compose(SKBitmap basemap, SKBitmap borders, SKBitmap radar, SKBitmap? lightning, SKBitmap labels, int pixelX, int pixelY)
 	{
 		const int width = 1280;
 		const int height = 800;
-		using var frame = new Bitmap(width, height);
-		using var graphics = Graphics.FromImage(frame);
+		using var frame = new SKBitmap(width, height);
+		using var canvas = new SKCanvas(frame);
+		canvas.Clear(SKColors.Transparent);
 		var left = Math.Clamp(pixelX - width / 2, 0, basemap.Width - width);
 		var top = Math.Clamp(pixelY - height / 2, 0, basemap.Height - height);
-		var source = new Rectangle(left, top, width, height);
-		var destination = new Rectangle(0, 0, width, height);
-		graphics.DrawImage(basemap, destination, source, GraphicsUnit.Pixel);
-		graphics.DrawImage(borders, destination, source, GraphicsUnit.Pixel);
-		graphics.DrawImage(radar, destination, source, GraphicsUnit.Pixel);
+		var source = SKRect.Create(left, top, width, height);
+		var destination = SKRect.Create(0, 0, width, height);
+		canvas.DrawBitmap(basemap, source, destination, SKSamplingOptions.Default);
+		canvas.DrawBitmap(borders, source, destination, SKSamplingOptions.Default);
+		canvas.DrawBitmap(radar, source, destination, SKSamplingOptions.Default);
 		if (lightning is not null)
 		{
-			graphics.DrawImage(lightning, destination, source, GraphicsUnit.Pixel);
+			canvas.DrawBitmap(lightning, source, destination, SKSamplingOptions.Default);
 		}
 
-		graphics.DrawImage(labels, destination, source, GraphicsUnit.Pixel);
-		using var output = new MemoryStream();
-		frame.Save(output, ImageFormat.Png);
-		return output.ToArray();
+		canvas.DrawBitmap(labels, source, destination, SKSamplingOptions.Default);
+		using var image = SKImage.FromBitmap(frame);
+		using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+		return data.ToArray();
 	}
 }
 
